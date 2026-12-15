@@ -1,0 +1,29 @@
+# Python environments and generated files
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Java and Maven output
+**/target/
+**/build/
+
+# Node.js dependencies and build output
+**/node_modules/
+**/dist/
+**/dist-ssr/
+
+# IDE and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs and local files
+*.log
+*.local
