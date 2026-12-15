@@ -9,12 +9,13 @@ The Spring Boot application acts as the central orchestrator and system of recor
 - Simulates and receives network metrics for monitored towers.
 - Persists metrics, predictions, alerts, incidents, actions, and report history in PostgreSQL.
 - Calls a Python FastAPI service for Random Forest outage inference.
+- Provides a separate trend-analysis API using recent metric history and similar historical incident proxies.
 - Applies deterministic alert rules to metric and prediction values.
 - Groups related alerts into incidents and tracks their lifecycle.
 - Calls Gemini when an incident report is explicitly requested.
 - Exposes REST APIs for the React frontend.
 
-The monitoring scheduler currently generates synthetic metrics every five seconds. The frontend retrieves updates through REST polling.
+The monitoring scheduler currently generates synthetic metrics every 50 seconds. The frontend retrieves updates through REST polling.
 
 **Communication architecture:** This implementation uses neither Server-Sent Events (SSE) nor WebSockets.
 
@@ -342,7 +343,7 @@ Start the FastAPI service before exercising prediction-dependent monitoring flow
 
 The complete monitoring workflow operates as follows:
 
-1. `MonitoringScheduler` triggers the monitoring cycle every five seconds.
+1. `MonitoringScheduler` triggers the monitoring cycle every 50 seconds.
 2. `NetworkSimulator` creates synthetic telemetry for a tower.
 3. `MetricService` persists the `NetworkMetric` record.
 4. `PredictionService` sends the required feature values to `MLServiceClient`.
@@ -353,6 +354,8 @@ The complete monitoring workflow operates as follows:
 9. `IncidentService` assigns alerts to an active incident for the tower or creates an incident when needed.
 10. A user requests a report through the report API. `GeminiService` builds a prompt from incident and alert data, calls Gemini, and `ReportService` saves the generated report.
 11. The React client polls REST endpoints to refresh its views.
+
+Trend analysis is an on-demand tower-details request, separate from the monitoring cycle. It calculates 1-hour and 6-hour metric changes; a 24-hour trend is not currently calculated. It compares the current pattern with trends observed before recent system-generated incidents. Those incidents are proxy outcomes, not confirmed outages; similarity is not a probability, and this analysis does not alter the Random Forest result or alert rules.
 
 ### Current Alert Thresholds
 
@@ -451,6 +454,12 @@ The report-history endpoint returns the newest report first. Selecting an older 
 Base URL for local development:
 
 `http://localhost:8080`
+
+### Towers
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/towers/{towerId}/trend-analysis` | Retrieve recent metric trends and similar historical incident proxies |
 
 ### Alerts
 

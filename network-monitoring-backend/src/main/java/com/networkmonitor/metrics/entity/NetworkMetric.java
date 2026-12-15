@@ -10,7 +10,13 @@ import java.util.ArrayList;
 import java.util.List;
 import com.networkmonitor.tower.entity.Tower;
 @Entity
-@Table(name = "network_metrics")
+@Table(
+        name = "network_metrics",
+        indexes = @Index(
+                name = "idx_network_metrics_tower_recorded_at",
+                columnList = "tower_id, recorded_at"
+        )
+)
 @Getter
 @Setter
 @NoArgsConstructor

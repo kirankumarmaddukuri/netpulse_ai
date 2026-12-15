@@ -20,7 +20,8 @@ NetPulse AI monitors a fleet of network towers using simulated telemetry, predic
 
 - View network health, metrics, and outage risk from a central dashboard.
 - Search and filter towers, alerts, and incidents.
-- Review a tower's metric and prediction history.
+- Review a tower's metric and prediction history, plus 1-hour and 6-hour trend changes.
+- Compare current tower trends with similar historical incidents; these incidents are proxy evidence, not confirmed outages.
 - Automatically create alerts and incidents when monitoring rules trigger.
 - Acknowledge and resolve alerts; progress incidents through their lifecycle.
 - Generate and review AI-assisted incident reports on demand.
@@ -57,6 +58,8 @@ flowchart LR
 
 Every 50 seconds, Spring Boot generates metrics for the tower fleet, stores them, requests an outage prediction from the ML service, and evaluates the results against operational rules. Triggered rules create alerts, which are associated with active incidents. Incident reports are generated separately when an operator requests one.
 
+Trend analysis is requested separately on a tower's details page. The current analysis compares 1-hour and 6-hour metric changes with earlier incident patterns; it does not calculate a 24-hour trend. It does not modify the Random Forest probability or alert rules, and its similarity score is not an outage probability.
+
 ### Components
 
 | Component | Location | Responsibility |
@@ -83,7 +86,7 @@ Every 50 seconds, Spring Boot generates metrics for the tower fleet, stores them
 |---|---|
 | Dashboard | Fleet overview, performance, system health, recent alerts, and incidents |
 | Towers | Search/filter the tower fleet and inspect latest health metrics |
-| Tower details | Review an individual tower's information, metrics, and predictions |
+| Tower details | Review an individual tower's information, metrics, predictions, and trend context |
 | Alerts | Track, acknowledge, and resolve operational alerts |
 | Incidents | Filter incidents by status and priority |
 | Incident details | Manage incident status, review associated alerts, and generate reports |
@@ -171,6 +174,7 @@ Backend endpoints use the base URL `http://localhost:8080/api/v1`.
 |---|---|---|---|
 | Towers | `GET` | `/towers` | List towers with current monitoring data |
 | Towers | `GET` | `/towers/{towerId}` | Get a tower |
+| Towers | `GET` | `/towers/{towerId}/trend-analysis` | Get 1-hour/6-hour metric trends and similar historical incident proxies |
 | Metrics | `GET` | `/metrics` | List metrics |
 | Metrics | `GET` | `/metrics/tower/{towerId}` | Get a tower's metric history |
 | Metrics | `POST` | `/metrics` | Save a metric |

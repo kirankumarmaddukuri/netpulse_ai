@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.time.LocalDateTime;
 
 @Repository
 public interface MetricRepository
@@ -17,4 +18,9 @@ public interface MetricRepository
     // Retrieve the latest metric for a particular tower
     Optional<NetworkMetric>
     findTopByTowerIdOrderByRecordedAtDesc(String towerId);
+
+    List<NetworkMetric> findByTowerIdAndRecordedAtBetweenOrderByRecordedAtAsc(
+            String towerId,
+            LocalDateTime start,
+            LocalDateTime end);
 }

@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.time.LocalDateTime;
 
 @Repository
 public interface IncidentRepository
@@ -28,4 +29,8 @@ public interface IncidentRepository
             String towerId,
             List<String> statuses
     );
+
+    List<Incident> findTop20ByOpenedAtBetweenOrderByOpenedAtDesc(
+            LocalDateTime start,
+            LocalDateTime end);
 }

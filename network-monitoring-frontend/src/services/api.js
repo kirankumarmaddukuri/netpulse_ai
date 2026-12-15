@@ -55,6 +55,9 @@ export const getActiveTowers = async () =>
 export const getTowerById = async (towerId) =>
   (await api.get(`/towers/${towerId}`)).data;
 
+export const getTowerTrendAnalysis = async (towerId) =>
+  (await api.get(`/towers/${towerId}/trend-analysis`)).data;
+
 export const getTowersByCity = async (city) =>
   (await api.get(`/towers/city/${encodeURIComponent(city)}`)).data;
 

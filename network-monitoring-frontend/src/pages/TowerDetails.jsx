@@ -10,6 +10,7 @@ import {
   CardContent,
   Chip,
   CircularProgress,
+  Divider,
   Grid,
   Stack,
   Typography,
@@ -36,6 +37,7 @@ import {
   getTowerById,
   getMetricsByTower,
   getPredictionHistoryByTower,
+  getTowerTrendAnalysis,
 } from "../services/api";
 
 const COLORS = {
@@ -233,6 +235,8 @@ function TowerDetails() {
   const [tower, setTower] = useState(null);
   const [metrics, setMetrics] = useState([]);
   const [predictionHistory, setPredictionHistory] = useState([]);
+  const [trendAnalysis, setTrendAnalysis] = useState(null);
+  const [trendError, setTrendError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -306,6 +310,33 @@ function TowerDetails() {
     };
   }, [towerId]);
 
+  useEffect(() => {
+    let isMounted = true;
+
+    const fetchTrendAnalysis = async () => {
+      try {
+        const analysis = await getTowerTrendAnalysis(towerId);
+        if (isMounted) {
+          setTrendAnalysis(analysis);
+          setTrendError("");
+        }
+      } catch (err) {
+        console.error("Failed to fetch tower trend analysis:", err);
+        if (isMounted) {
+          setTrendError("Unable to load trend analysis.");
+        }
+      }
+    };
+
+    fetchTrendAnalysis();
+    const interval = setInterval(fetchTrendAnalysis, 60000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [towerId]);
+
   // Prepare historical metric chart data
   const chartData = metrics.map((metric) => ({
     recordedAt: metric.recordedAt,
@@ -363,6 +394,15 @@ function TowerDetails() {
   // Filtered chart datasets
   const filteredChartData = getFilteredData(chartData);
   const filteredPredictionData = getFilteredData(predictionChartData);
+  const trendStatusColor = {
+    WORSENING: COLORS.danger,
+    RECOVERING: COLORS.success,
+    STABLE: COLORS.accent,
+    INSUFFICIENT_HISTORY: COLORS.warning,
+  }[trendAnalysis?.trendStatus] || COLORS.secondary;
+
+  const formatTrendChange = (value) =>
+    value == null ? "Not enough data" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 
   // Loading state
   if (loading) {
@@ -541,6 +581,164 @@ function TowerDetails() {
               </Typography>
             </Grid>
           </Grid>
+        </CardContent>
+      </Card>
+
+      <Card
+        sx={{
+          bgcolor: COLORS.card,
+          border: `1px solid ${COLORS.border}`,
+          color: COLORS.primary,
+          mb: 4,
+        }}
+      >
+        <CardContent>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            alignItems={{ xs: "flex-start", sm: "center" }}
+            spacing={1}
+            mb={1}
+          >
+            <Typography variant="h6" fontWeight={600}>
+              Trend & Historical Incident Analysis
+            </Typography>
+            {trendAnalysis && (
+              <Chip
+                label={trendAnalysis.trendStatus.replaceAll("_", " ")}
+                sx={{
+                  color: trendStatusColor,
+                  borderColor: trendStatusColor,
+                  bgcolor: `${trendStatusColor}18`,
+                  border: "1px solid",
+                  fontWeight: 700,
+                }}
+              />
+            )}
+          </Stack>
+
+          <Typography variant="body2" sx={{ color: COLORS.secondary, mb: 2 }}>
+            Compares recent 1-hour and 6-hour metric changes with earlier
+            incident patterns. This evidence is separate from the current-value
+            Random Forest probability.
+          </Typography>
+
+          {trendError ? (
+            <Alert severity="warning">{trendError}</Alert>
+          ) : !trendAnalysis ? (
+            <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
+              <CircularProgress size={24} sx={{ color: COLORS.accent }} />
+            </Box>
+          ) : (
+            <>
+              <Typography variant="body2" sx={{ color: COLORS.secondary, mb: 2 }}>
+                {trendAnalysis.sampleCount} metric samples in the latest 6 hours
+                {trendAnalysis.asOf
+                  ? ` · evaluated at ${new Date(trendAnalysis.asOf).toLocaleString()}`
+                  : ""}
+              </Typography>
+
+              {trendAnalysis.metricTrends.length > 0 && (
+                <Grid container spacing={1.5} mb={2}>
+                  {trendAnalysis.metricTrends.map((metric) => {
+                    const metricColor =
+                      metric.direction === "DEGRADING"
+                        ? COLORS.danger
+                        : metric.direction === "IMPROVING"
+                          ? COLORS.success
+                          : COLORS.secondary;
+
+                    return (
+                      <Grid item xs={12} sm={6} md={4} key={metric.metric}>
+                        <Box
+                          sx={{
+                            p: 1.5,
+                            border: `1px solid ${COLORS.border}`,
+                            borderRadius: 1.5,
+                            height: "100%",
+                          }}
+                        >
+                          <Typography fontWeight={600} sx={{ color: COLORS.primary }}>
+                            {metric.metric}
+                          </Typography>
+                          <Typography variant="body2" sx={{ color: COLORS.secondary, mt: 0.5 }}>
+                            1 hour: {formatTrendChange(metric.oneHourChangePercent)}
+                          </Typography>
+                          <Typography variant="body2" sx={{ color: COLORS.secondary }}>
+                            6 hours: {formatTrendChange(metric.sixHourChangePercent)}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            sx={{ color: metricColor, fontWeight: 700 }}
+                          >
+                            {metric.direction.replaceAll("_", " ")}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                    );
+                  })}
+                </Grid>
+              )}
+
+              <Divider sx={{ borderColor: COLORS.border, my: 2 }} />
+
+              <Typography fontWeight={600} sx={{ color: COLORS.primary, mb: 0.5 }}>
+                Similar historical incidents
+              </Typography>
+              <Typography variant="body2" sx={{ color: COLORS.secondary, mb: 2 }}>
+                These are system-generated incidents from the last 30 days, not
+                independently confirmed outages. Historical matches opened
+                within 60 minutes after their trend snapshots; similarity is
+                not an outage probability.
+              </Typography>
+
+              {trendAnalysis.similarIncidents.length === 0 ? (
+                <Typography variant="body2" sx={{ color: COLORS.secondary }}>
+                  {trendAnalysis.enoughHistoryForMatching
+                    ? "No comparable historical incident patterns were found in the last 30 days."
+                    : trendAnalysis.note}
+                </Typography>
+              ) : (
+                <Stack spacing={1}>
+                  {trendAnalysis.similarIncidents.map((incident) => (
+                    <Box
+                      key={incident.incidentNumber}
+                      sx={{
+                        p: 1.5,
+                        border: `1px solid ${COLORS.border}`,
+                        borderRadius: 1.5,
+                      }}
+                    >
+                      <Stack
+                        direction={{ xs: "column", sm: "row" }}
+                        justifyContent="space-between"
+                        alignItems={{ xs: "flex-start", sm: "center" }}
+                        spacing={1}
+                      >
+                        <Box>
+                          <Typography fontWeight={600} sx={{ color: COLORS.accent }}>
+                            {incident.incidentNumber} · {incident.towerName}
+                          </Typography>
+                          <Typography variant="body2" sx={{ color: COLORS.secondary }}>
+                            {incident.towerId} · {incident.priority} · {incident.status}
+                            {" · "}{new Date(incident.openedAt).toLocaleString()}
+                          </Typography>
+                        </Box>
+                        <Chip
+                          size="small"
+                          label={`${incident.similarityPercent.toFixed(1)}% pattern similarity`}
+                          sx={{
+                            color: COLORS.accent,
+                            bgcolor: "rgba(56, 189, 248, 0.12)",
+                          }}
+                        />
+                      </Stack>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </>
+          )}
         </CardContent>
       </Card>
 
