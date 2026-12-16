@@ -1,21 +1,30 @@
 package com.networkmonitor.trend.service;
 
+import com.networkmonitor.alert.service.AlertService;
 import com.networkmonitor.common.exception.ResourceNotFoundException;
 import com.networkmonitor.incident.entity.Incident;
 import com.networkmonitor.incident.repository.IncidentRepository;
 import com.networkmonitor.metrics.entity.NetworkMetric;
 import com.networkmonitor.metrics.repository.MetricRepository;
 import com.networkmonitor.tower.repository.TowerRepository;
+import com.networkmonitor.trend.client.TrendAnalysisClient;
+import com.networkmonitor.trend.dto.TrendAnomalyDTO;
 import com.networkmonitor.trend.dto.SimilarIncidentDTO;
 import com.networkmonitor.trend.dto.TrendAnalysisDTO;
+import com.networkmonitor.trend.dto.TrendEngineAnalysisDTO;
+import com.networkmonitor.trend.dto.TrendEngineRequestDTO;
+import com.networkmonitor.trend.dto.TrendMetricSampleDTO;
+import com.networkmonitor.trend.entity.TrendAnalysisSnapshot;
+import com.networkmonitor.trend.entity.TrendMetricSnapshot;
+import com.networkmonitor.trend.repository.TrendAnalysisSnapshotRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -25,16 +34,27 @@ public class TrendAnalysisService {
     private static final int OUTCOME_HORIZON_MINUTES = 60;
     private static final int INCIDENT_LOOKBACK_DAYS = 30;
     private static final int MAX_SIMILAR_INCIDENTS = 3;
+    private static final int MAX_TREND_ENGINE_SAMPLES = 1000;
     private static final double SIMILARITY_SCALE_PERCENT = 50.0;
 
     private final MetricRepository metricRepository;
     private final IncidentRepository incidentRepository;
     private final TowerRepository towerRepository;
+    private final TrendAnalysisClient trendAnalysisClient;
+    private final TrendAnalysisSnapshotRepository snapshotRepository;
+    private final AlertService alertService;
     private final TrendFeatureCalculator featureCalculator =
             new TrendFeatureCalculator();
 
-    @Transactional(readOnly = true)
     public TrendAnalysisDTO analyze(String towerId) {
+        return analyze(towerId, false);
+    }
+
+    public void refresh(String towerId) {
+        analyze(towerId, true);
+    }
+
+    private TrendAnalysisDTO analyze(String towerId, boolean persistResults) {
         if (!towerRepository.existsByTowerId(towerId)) {
             throw new ResourceNotFoundException("Tower not found: " + towerId);
         }
@@ -54,6 +74,28 @@ public class TrendAnalysisService {
                         asOf.minusHours(HISTORY_WINDOW_HOURS),
                         asOf);
 
+        TrendEngineAnalysisDTO engineAnalysis =
+                trendAnalysisClient.analyze(new TrendEngineRequestDTO(
+                        towerId,
+                        currentHistory.subList(
+                                        Math.max(
+                                                0,
+                                                currentHistory.size()
+                                                        - MAX_TREND_ENGINE_SAMPLES),
+                                        currentHistory.size())
+                                .stream()
+                                .map(this::toSample)
+                                .toList()
+                ));
+
+        TrendAnomalyDTO anomaly = engineAnalysis.anomaly();
+        if (persistResults && Boolean.TRUE.equals(anomaly.confirmed())) {
+            alertService.createTrendAlert(
+                    latestMetric,
+                    "Trend anomaly confirmed: unusual readings occurred in at least two of the last three samples."
+            );
+        }
+
         TrendFeatureSnapshot currentSnapshot =
                 featureCalculator.calculate(currentHistory, asOf);
 
@@ -67,7 +109,7 @@ public class TrendAnalysisService {
                     + "Incidents are proxy outcomes, not confirmed outages. Similarity is a heuristic, not an outage probability."
                 : "Trend matching needs at least four readings spanning half of both the 1-hour and 6-hour windows.";
 
-        return new TrendAnalysisDTO(
+        TrendAnalysisDTO result = new TrendAnalysisDTO(
                 towerId,
                 asOf,
                 currentSnapshot.trendStatus(),
@@ -77,8 +119,65 @@ public class TrendAnalysisService {
                 currentSnapshot.enoughHistoryForMatching(),
                 currentSnapshot.metricTrends(),
                 similarIncidents,
-                note
+                note,
+                engineAnalysis
         );
+        if (persistResults) {
+            persist(result);
+        }
+        return result;
+    }
+
+    private TrendMetricSampleDTO toSample(NetworkMetric metric) {
+        return new TrendMetricSampleDTO(
+                Objects.requireNonNull(metric.getRecordedAt()),
+                metric.getLatency(),
+                metric.getJitter(),
+                metric.getPacketLoss(),
+                metric.getThroughput(),
+                metric.getCpuUsage(),
+                metric.getMemoryUsage(),
+                metric.getTemperature()
+        );
+    }
+
+    private void persist(TrendAnalysisDTO analysis) {
+        TrendEngineAnalysisDTO engine = analysis.engineAnalysis();
+        TrendAnalysisSnapshot snapshot = snapshotRepository
+                .findByTowerId(analysis.towerId())
+                .orElseGet(() -> TrendAnalysisSnapshot.builder()
+                        .towerId(analysis.towerId())
+                        .build());
+        snapshot.setAnalyzedAt(engine.analyzedAt());
+        snapshot.setTrendStatus(engine.trendStatus());
+        snapshot.setAnomalyDetected(engine.anomaly().detected());
+        snapshot.setAnomalyConfirmed(engine.anomaly().confirmed());
+        snapshot.setAnomaliesInConfirmationWindow(
+                engine.anomaly().anomaliesInConfirmationWindow());
+        snapshot.setAnomalyScore(engine.anomaly().score());
+        snapshot.setAnomalySummary(engine.anomaly().explanation());
+        snapshot.setSampleCount(engine.sampleCount());
+        snapshot.setShortWindowMinutes(engine.shortWindowMinutes());
+        snapshot.setContextWindowMinutes(engine.contextWindowMinutes());
+        snapshot.setForecastHorizonMinutes(engine.forecastHorizonMinutes());
+
+        snapshot.getMetrics().clear();
+        for (var metric : engine.metrics()) {
+            snapshot.getMetrics().add(TrendMetricSnapshot.builder()
+                    .snapshot(snapshot)
+                    .metric(metric.metric())
+                    .unit(metric.unit())
+                    .shortWindowChangePercent(metric.shortWindowChangePercent())
+                    .contextWindowChangePercent(
+                            metric.contextWindowChangePercent())
+                    .shortWindowDirection(metric.shortWindowDirection())
+                    .contextWindowDirection(metric.contextWindowDirection())
+                    .forecastMinutes(metric.forecastMinutes())
+                    .forecastValue(metric.forecastValue())
+                    .forecastAt(metric.forecastAt())
+                    .build());
+        }
+        snapshotRepository.save(snapshot);
     }
 
     private List<SimilarIncidentDTO> findSimilarIncidents(
@@ -163,7 +262,27 @@ public class TrendAnalysisService {
                 false,
                 List.of(),
                 List.of(),
-                "Trend matching needs at least four readings spanning half of both the 1-hour and 6-hour windows."
+                "Trend matching needs at least four readings spanning half of both the 1-hour and 6-hour windows.",
+                new TrendEngineAnalysisDTO(
+                        towerId,
+                        null,
+                        0,
+                        15,
+                        60,
+                        15,
+                        "INSUFFICIENT_HISTORY",
+                        List.of(),
+                        new TrendAnomalyDTO(
+                                null,
+                                null,
+                                0,
+                                null,
+                                "IsolationForest",
+                                List.of(),
+                                "No metric history is available."
+                        ),
+                        "No metric history is available for trend analysis."
+                )
         );
     }
 }

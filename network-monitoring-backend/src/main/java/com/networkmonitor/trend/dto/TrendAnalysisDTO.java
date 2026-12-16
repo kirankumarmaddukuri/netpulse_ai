@@ -13,6 +13,7 @@ public record TrendAnalysisDTO(
         boolean enoughHistoryForMatching,
         List<MetricTrendDTO> metricTrends,
         List<SimilarIncidentDTO> similarIncidents,
-        String note
+        String note,
+        TrendEngineAnalysisDTO engineAnalysis
 ) {
 }

@@ -62,6 +62,29 @@ public class AlertService {
         return alertRepository.save(alert);
     }
 
+    @Transactional
+    public Alert createTrendAlert(NetworkMetric metric, String message) {
+        var existingAlert = alertRepository
+                .findFirstByNetworkMetricTowerIdAndMessageAndStatusIn(
+                        metric.getTowerId(),
+                        message,
+                        List.of("ACTIVE", "ACKNOWLEDGED")
+                );
+
+        if (existingAlert.isPresent()) {
+            return existingAlert.get();
+        }
+
+        Alert alert = Alert.builder()
+                .networkMetric(metric)
+                .message(message)
+                .status("ACTIVE")
+                .createdAt(LocalDateTime.now())
+                .build();
+
+        return alertRepository.save(alert);
+    }
+
     // Retrieve all alerts
     @Transactional(readOnly = true)
     public List<AlertDTO> getAllAlerts() {

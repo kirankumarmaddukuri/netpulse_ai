@@ -347,6 +347,13 @@ function TowerDetails() {
     packetLoss: metric.packetLoss,
     cpuUsage: metric.cpuUsage,
   }));
+  const recentMetricSamples = [...metrics]
+    .filter((metric) => metric.recordedAt)
+    .sort(
+      (left, right) =>
+        new Date(left.recordedAt) - new Date(right.recordedAt),
+    )
+    .slice(-18);
 
   // Prepare historical prediction chart data
    const predictionChartData = predictionHistory.map((prediction) => ({
@@ -394,12 +401,17 @@ function TowerDetails() {
   // Filtered chart datasets
   const filteredChartData = getFilteredData(chartData);
   const filteredPredictionData = getFilteredData(predictionChartData);
+  const engineAnalysis = trendAnalysis?.engineAnalysis;
+  const engineTrendStatus =
+    engineAnalysis?.trendStatus || trendAnalysis?.trendStatus;
   const trendStatusColor = {
     WORSENING: COLORS.danger,
+    DEGRADING: COLORS.danger,
     RECOVERING: COLORS.success,
+    IMPROVING: COLORS.success,
     STABLE: COLORS.accent,
     INSUFFICIENT_HISTORY: COLORS.warning,
-  }[trendAnalysis?.trendStatus] || COLORS.secondary;
+  }[engineTrendStatus] || COLORS.secondary;
 
   const formatTrendChange = (value) =>
     value == null ? "Not enough data" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
@@ -605,7 +617,7 @@ function TowerDetails() {
             </Typography>
             {trendAnalysis && (
               <Chip
-                label={trendAnalysis.trendStatus.replaceAll("_", " ")}
+                label={engineTrendStatus.replaceAll("_", " ")}
                 sx={{
                   color: trendStatusColor,
                   borderColor: trendStatusColor,
@@ -618,9 +630,9 @@ function TowerDetails() {
           </Stack>
 
           <Typography variant="body2" sx={{ color: COLORS.secondary, mb: 2 }}>
-            Compares recent 1-hour and 6-hour metric changes with earlier
-            incident patterns. This evidence is separate from the current-value
-            Random Forest probability.
+            Analyzes 15-minute and 1-hour trends, estimates metric values 15
+            minutes ahead, and checks for unusual readings. These signals do
+            not change the Random Forest probability.
           </Typography>
 
           {trendError ? (
@@ -638,15 +650,90 @@ function TowerDetails() {
                   : ""}
               </Typography>
 
-              {trendAnalysis.metricTrends.length > 0 && (
+              {engineAnalysis?.anomaly?.confirmed === true && (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  <strong>Persistent unusual telemetry confirmed.</strong>{" "}
+                  {engineAnalysis.anomaly.explanation}
+                  {engineAnalysis.anomaly.affectedMetrics.length > 0
+                    ? ` Affected metrics: ${engineAnalysis.anomaly.affectedMetrics.join(", ")}.`
+                    : ""}
+                  {engineAnalysis.anomaly.score != null
+                    ? ` Anomaly score: ${engineAnalysis.anomaly.score.toFixed(4)} (not a probability).`
+                    : ""}
+                </Alert>
+              )}
+              {engineAnalysis?.anomaly?.detected === true &&
+                engineAnalysis?.anomaly?.confirmed !== true && (
+                  <Alert severity="info" sx={{ mb: 2 }}>
+                    One unusual reading was detected. An anomaly alert is
+                    created only when at least two of the last three readings
+                    are flagged.
+                    {engineAnalysis.anomaly.score != null
+                      ? ` Anomaly score: ${engineAnalysis.anomaly.score.toFixed(4)} (not a probability).`
+                      : ""}
+                  </Alert>
+                )}
+              {engineAnalysis?.anomaly?.detected === false &&
+                engineAnalysis?.anomaly?.confirmed !== true && (
+                  <Alert severity="success" sx={{ mb: 2 }}>
+                    No unusual latest reading detected by Isolation Forest.
+                    Anomaly scores are indicators, not outage probabilities.
+                  </Alert>
+                )}
+              {(engineAnalysis?.anomaly?.detected === null ||
+                engineAnalysis?.anomaly?.detected === undefined) && (
+                <Alert severity="info" sx={{ mb: 2 }}>
+                  {engineAnalysis?.anomaly?.explanation ||
+                    "More readings are needed to establish an anomaly baseline."}
+                </Alert>
+              )}
+
+              {engineAnalysis?.metrics?.length > 0 && (
                 <Grid container spacing={1.5} mb={2}>
-                  {trendAnalysis.metricTrends.map((metric) => {
-                    const metricColor =
-                      metric.direction === "DEGRADING"
+                  {engineAnalysis.metrics.map((metric) => {
+                    const metricKey = {
+                      Latency: "latency",
+                      Jitter: "jitter",
+                      "Packet loss": "packetLoss",
+                      Throughput: "throughput",
+                      "CPU usage": "cpuUsage",
+                      "Memory usage": "memoryUsage",
+                      Temperature: "temperature",
+                    }[metric.metric];
+                    const metricColor = (direction) =>
+                      direction === "DEGRADING"
                         ? COLORS.danger
-                        : metric.direction === "IMPROVING"
+                        : direction === "IMPROVING"
                           ? COLORS.success
                           : COLORS.secondary;
+                    const recentSamples = recentMetricSamples
+                      .filter(
+                        (sample) =>
+                          Number.isFinite(Number(sample[metricKey])),
+                      )
+                    const forecastChartData = recentSamples.map((sample) => ({
+                      time: new Date(sample.recordedAt).toLocaleTimeString(),
+                      actual: sample[metricKey],
+                      forecast: null,
+                    }));
+                    if (metric.forecastValue != null && recentSamples.length > 0) {
+                      const latestValue =
+                        recentSamples[recentSamples.length - 1][metricKey];
+                      forecastChartData.push(
+                        {
+                          time: new Date(
+                            recentSamples[recentSamples.length - 1].recordedAt,
+                          ).toLocaleTimeString(),
+                          actual: null,
+                          forecast: latestValue,
+                        },
+                        {
+                          time: "+15m",
+                          actual: null,
+                          forecast: metric.forecastValue,
+                        },
+                      );
+                    }
 
                     return (
                       <Grid item xs={12} sm={6} md={4} key={metric.metric}>
@@ -662,17 +749,67 @@ function TowerDetails() {
                             {metric.metric}
                           </Typography>
                           <Typography variant="body2" sx={{ color: COLORS.secondary, mt: 0.5 }}>
-                            1 hour: {formatTrendChange(metric.oneHourChangePercent)}
+                            15 minutes: {formatTrendChange(metric.shortWindowChangePercent)}
                           </Typography>
                           <Typography variant="body2" sx={{ color: COLORS.secondary }}>
-                            6 hours: {formatTrendChange(metric.sixHourChangePercent)}
+                            1 hour: {formatTrendChange(metric.contextWindowChangePercent)}
                           </Typography>
-                          <Typography
-                            variant="caption"
-                            sx={{ color: metricColor, fontWeight: 700 }}
-                          >
-                            {metric.direction.replaceAll("_", " ")}
+                          <Stack direction="row" spacing={1} mt={0.75} flexWrap="wrap" useFlexGap>
+                            <Chip
+                              size="small"
+                              label={`15m ${metric.shortWindowDirection.replaceAll("_", " ")}`}
+                              sx={{
+                                color: metricColor(metric.shortWindowDirection),
+                                bgcolor: "rgba(148, 163, 184, 0.10)",
+                              }}
+                            />
+                            <Chip
+                              size="small"
+                              label={`1h ${metric.contextWindowDirection.replaceAll("_", " ")}`}
+                              sx={{
+                                color: metricColor(metric.contextWindowDirection),
+                                bgcolor: "rgba(148, 163, 184, 0.10)",
+                              }}
+                            />
+                          </Stack>
+                          <Typography variant="body2" sx={{ color: COLORS.secondary, mt: 1 }}>
+                            15-minute estimate:{" "}
+                            {metric.forecastValue == null
+                              ? "Not enough data"
+                              : `${metric.forecastValue.toFixed(2)} ${metric.unit}`}
                           </Typography>
+                          {forecastChartData.length > 0 && (
+                            <Box sx={{ width: "100%", height: 100, mt: 1 }}>
+                              <ResponsiveContainer width="100%" height="100%">
+                                <LineChart data={forecastChartData}>
+                                  <Tooltip
+                                    contentStyle={{
+                                      background: COLORS.card,
+                                      border: `1px solid ${COLORS.border}`,
+                                      color: COLORS.primary,
+                                    }}
+                                  />
+                                  <Line
+                                    type="monotone"
+                                    dataKey="actual"
+                                    stroke={COLORS.accent}
+                                    strokeWidth={2}
+                                    dot={false}
+                                    connectNulls
+                                  />
+                                  <Line
+                                    type="monotone"
+                                    dataKey="forecast"
+                                    stroke={COLORS.warning}
+                                    strokeWidth={2}
+                                    strokeDasharray="5 4"
+                                    dot={{ r: 2 }}
+                                    connectNulls
+                                  />
+                                </LineChart>
+                              </ResponsiveContainer>
+                            </Box>
+                          )}
                         </Box>
                       </Grid>
                     );

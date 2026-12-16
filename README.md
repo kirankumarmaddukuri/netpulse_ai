@@ -20,7 +20,7 @@ NetPulse AI monitors a fleet of network towers using simulated telemetry, predic
 
 - View network health, metrics, and outage risk from a central dashboard.
 - Search and filter towers, alerts, and incidents.
-- Review a tower's metric and prediction history, plus 1-hour and 6-hour trend changes.
+- Review a tower's metric and prediction history, plus 15-minute and 1-hour trend analysis.
 - Compare current tower trends with similar historical incidents; these incidents are proxy evidence, not confirmed outages.
 - Automatically create alerts and incidents when monitoring rules trigger.
 - Acknowledge and resolve alerts; progress incidents through their lifecycle.
@@ -37,6 +37,7 @@ flowchart LR
     SIM[Network simulator]
     ML[FastAPI inference service]
     MODEL[Random Forest model]
+    TREND[FastAPI trend-analysis service]
     RULES[Rule engine]
     GEMINI[Google Gemini API]
 
@@ -48,6 +49,8 @@ flowchart LR
     ML --> MODEL
     MODEL --> ML
     ML -->|prediction and risk| API
+    API -->|recent metric history| TREND
+    TREND -->|trends, anomaly, forecast| API
     API --> RULES
     RULES -->|triggered alerts| DB
     API -->|explicit report request| GEMINI
@@ -58,7 +61,7 @@ flowchart LR
 
 Every 50 seconds, Spring Boot generates metrics for the tower fleet, stores them, requests an outage prediction from the ML service, and evaluates the results against operational rules. Triggered rules create alerts, which are associated with active incidents. Incident reports are generated separately when an operator requests one.
 
-Trend analysis is requested separately on a tower's details page. The current analysis compares 1-hour and 6-hour metric changes with earlier incident patterns; it does not calculate a 24-hour trend. It does not modify the Random Forest probability or alert rules, and its similarity score is not an outage probability.
+The separate trend-analysis service evaluates 15-minute and 1-hour metric trends, estimates metric values 15 minutes ahead, and checks the latest readings with Isolation Forest. Spring Boot runs a scheduled refresh every five minutes, stores each tower's latest analysis, and creates a deduplicated alert when at least two of the last three readings are anomalous. The tower-details endpoint can also calculate a fresh result without creating alerts or changing stored snapshots. Trend results do not modify the Random Forest outage probability. Anomaly and historical similarity scores are not probabilities; historical incidents are system-generated proxies, not confirmed outages. The existing incident-pattern comparison uses 1-hour/6-hour metric windows.
 
 ### Components
 
@@ -67,7 +70,8 @@ Trend analysis is requested separately on a tower's details page. The current an
 | Web application | [`network-monitoring-frontend/`](./network-monitoring-frontend/) | Dashboard and operator workflows; React, Vite, Material UI, Recharts |
 | Backend API | [`network-monitoring-backend/`](./network-monitoring-backend/) | Monitoring orchestration, business rules, persistence, and Gemini integration |
 | ML service | [`ml-service/`](./ml-service/) | Validates telemetry features and runs the serialized outage model |
-| Database | PostgreSQL | Persists towers, metrics, predictions, alerts, incidents, and reports |
+| Trend-analysis service | [`trend-analysis-service/`](./trend-analysis-service/) | Independent FastAPI service for trend classification, Isolation Forest anomaly detection, and short-term metric estimates |
+| Database | PostgreSQL | Persists towers, metrics, predictions, alerts, incidents, reports, and latest trend snapshots |
 
 ## Technology
 
@@ -76,6 +80,7 @@ Trend analysis is requested separately on a tower's details page. The current an
 | Backend | Java 21, Spring Boot 4.2, Spring Web MVC, Spring Data JPA, Hibernate |
 | Database | PostgreSQL |
 | ML inference | Python 3.12, FastAPI, Uvicorn, scikit-learn, pandas, NumPy, Joblib |
+| Trend analysis | Python 3.12, FastAPI, NumPy, scikit-learn Isolation Forest |
 | Model | Random Forest classifier, stored at `ml-service/app/models/outage_model.pkl` |
 | Frontend | React, Vite, Material UI, React Router, Axios, Recharts |
 | Incident reports | Google Gemini API; generated on demand |
@@ -134,9 +139,22 @@ Verify it is running:
 - Health: <http://127.0.0.1:8000/health>
 - API documentation: <http://127.0.0.1:8000/docs>
 
-### 3. Configure and start the backend
+### 3. Install and start the trend-analysis service
 
-Open a second terminal. Set the database password and Gemini key for that terminal, then start Spring Boot:
+Open another terminal from the repository root:
+
+```powershell
+cd .\trend-analysis-service
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+Verify health at <http://127.0.0.1:8001/health> and interactive API docs at <http://127.0.0.1:8001/docs>. The service receives historical metric samples from Spring Boot and does not connect directly to PostgreSQL.
+
+### 4. Configure and start the backend
+
+Set the database password and Gemini key for that terminal, then start Spring Boot:
 
 ```powershell
 $env:DB_PASSWORD = "YOUR_POSTGRES_PASSWORD"
@@ -147,7 +165,7 @@ mvn spring-boot:run
 
 The API is available at <http://localhost:8080>. Keep both environment values out of source control; `application.properties` reads them from the process environment.
 
-### 4. Install and start the frontend
+### 5. Install and start the frontend
 
 Open a third terminal:
 
@@ -163,8 +181,9 @@ Open <http://localhost:5173>. The frontend is configured to call the backend at 
 
 1. PostgreSQL
 2. ML service
-3. Spring Boot backend
-4. React frontend
+3. Trend-analysis service
+4. Spring Boot backend
+5. React frontend
 
 ## API overview
 
@@ -174,7 +193,7 @@ Backend endpoints use the base URL `http://localhost:8080/api/v1`.
 |---|---|---|---|
 | Towers | `GET` | `/towers` | List towers with current monitoring data |
 | Towers | `GET` | `/towers/{towerId}` | Get a tower |
-| Towers | `GET` | `/towers/{towerId}/trend-analysis` | Get 1-hour/6-hour metric trends and similar historical incident proxies |
+| Towers | `GET` | `/towers/{towerId}/trend-analysis` | Get 15-minute/1-hour trends, 15-minute estimates, anomaly analysis, and historical incident proxies |
 | Metrics | `GET` | `/metrics` | List metrics |
 | Metrics | `GET` | `/metrics/tower/{towerId}` | Get a tower's metric history |
 | Metrics | `POST` | `/metrics` | Save a metric |
@@ -204,12 +223,20 @@ The separate ML service exposes:
 
 Prediction requests contain `tower_id`, `latency`, `jitter`, `packet_loss`, `throughput`, `cpu_usage`, `memory_usage`, `temperature`, and `alarm_count`.
 
+The separate trend-analysis service exposes:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/health` | Health check |
+| `POST` | `/api/v1/trend-analysis/analyze` | Analyze ordered metric samples for trends, anomalies, and 15-minute estimates |
+
 ## Data model
 
 The backend persists the operational records and their relationships:
 
 - A **Tower** has many network metrics.
 - Each **NetworkMetric** may have an associated **OutagePrediction**.
+- The latest trend-analysis snapshot per tower stores window classifications, anomaly details, and metric estimates.
 - Metrics and predictions can trigger **Alerts**.
 - Alerts are associated with **Incidents**; incident actions and status transitions are tracked separately.
 - An **IncidentReport** stores the Gemini-generated report, model name, and generation time for an incident.

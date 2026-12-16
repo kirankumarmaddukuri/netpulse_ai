@@ -9,13 +9,14 @@ The Spring Boot application acts as the central orchestrator and system of recor
 - Simulates and receives network metrics for monitored towers.
 - Persists metrics, predictions, alerts, incidents, actions, and report history in PostgreSQL.
 - Calls a Python FastAPI service for Random Forest outage inference.
-- Provides a separate trend-analysis API using recent metric history and similar historical incident proxies.
+- Calls a separate FastAPI trend-analysis service with bounded historical metric samples.
+- Persists the latest trend results and creates deduplicated anomaly alerts without changing Random Forest predictions.
 - Applies deterministic alert rules to metric and prediction values.
 - Groups related alerts into incidents and tracks their lifecycle.
 - Calls Gemini when an incident report is explicitly requested.
 - Exposes REST APIs for the React frontend.
 
-The monitoring scheduler currently generates synthetic metrics every 50 seconds. The frontend retrieves updates through REST polling.
+The monitoring scheduler generates synthetic metrics every 50 seconds. A separate scheduler analyzes active towers every five minutes; the frontend also requests current trend analysis from the tower-details page.
 
 **Communication architecture:** This implementation uses neither Server-Sent Events (SSE) nor WebSockets.
 
@@ -303,7 +304,22 @@ Confirm the exact request schema and feature order against the ML service implem
 
 If the backend's `MLServiceClient` has a configured base URL, ensure that it points to the actual local FastAPI host and port. The exact property name and value should be taken from the current backend source because they may vary by branch.
 
-## 9. Build and Run Spring Boot
+## 9. Configure and Start the Trend Analysis Service
+
+The independent trend service receives ordered metric history from Spring Boot. It does not connect directly to PostgreSQL and does not replace the Random Forest service.
+
+From the repository root, create a dedicated environment and install dependencies:
+
+```powershell
+cd .\trend-analysis-service
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+The backend defaults to `http://localhost:8001`; set `TREND_ANALYSIS_SERVICE_URL` to override it. The trend service provides `/health` and `/docs`.
+
+## 10. Build and Run Spring Boot
 
 From the backend project root:
 
@@ -339,7 +355,7 @@ Check the startup log for a successful application start and confirm that Postgr
 
 Start the FastAPI service before exercising prediction-dependent monitoring flows.
 
-## 10. Monitoring Workflow
+## 11. Monitoring Workflow
 
 The complete monitoring workflow operates as follows:
 
@@ -355,7 +371,7 @@ The complete monitoring workflow operates as follows:
 10. A user requests a report through the report API. `GeminiService` builds a prompt from incident and alert data, calls Gemini, and `ReportService` saves the generated report.
 11. The React client polls REST endpoints to refresh its views.
 
-Trend analysis is an on-demand tower-details request, separate from the monitoring cycle. It calculates 1-hour and 6-hour metric changes; a 24-hour trend is not currently calculated. It compares the current pattern with trends observed before recent system-generated incidents. Those incidents are proxy outcomes, not confirmed outages; similarity is not a probability, and this analysis does not alter the Random Forest result or alert rules.
+The trend scheduler refreshes active towers every five minutes; the tower-details endpoint can also calculate a fresh result without causing persistence or alerts. The Python engine classifies 15-minute and 1-hour trends, estimates metric values 15 minutes ahead using linear regression, and checks recent readings with Isolation Forest. The scheduled refresh stores the latest per-tower result. A deduplicated alert is created only when at least two of the last three readings are anomalous; anomaly alerts do not automatically create incidents, avoiding treating them as outage-proxy labels. Neither anomaly nor historical similarity scores are probabilities; existing incident matching uses system-generated incidents and 1-hour/6-hour metric snapshots. Trend analysis does not alter the Random Forest result.
 
 ### Current Alert Thresholds
 
@@ -370,7 +386,7 @@ These are the currently configured project rules, not universal network engineer
 
 Check `RuleEngine` before changing them.
 
-## 11. Alert and Incident Lifecycle
+## 12. Alert and Incident Lifecycle
 
 ### Alert Lifecycle
 
@@ -419,7 +435,7 @@ The incident model stores:
 
 The incident is automatically marked resolved when all its linked alerts are resolved.
 
-## 12. Gemini Incident Reports and Report History
+## 13. Gemini Incident Reports and Report History
 
 Gemini report generation is user/API initiated.
 
@@ -449,7 +465,7 @@ More than one report can belong to the same incident.
 
 The report-history endpoint returns the newest report first. Selecting an older report should display the saved content rather than trigger a new Gemini request.
 
-## 13. REST API Reference
+## 14. REST API Reference
 
 Base URL for local development:
 
@@ -459,7 +475,7 @@ Base URL for local development:
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/api/v1/towers/{towerId}/trend-analysis` | Retrieve recent metric trends and similar historical incident proxies |
+| GET | `/api/v1/towers/{towerId}/trend-analysis` | Retrieve 15-minute/1-hour trends, metric estimates, anomaly status, and historical incident proxies |
 
 ### Alerts
 
@@ -495,7 +511,7 @@ Do not call it from the five-second telemetry polling loop.
 
 Check the current controller and DTO source for exact response fields and any additional endpoints before integrating a new frontend feature.
 
-## 14. Backend Package Structure
+## 15. Backend Package Structure
 
 The current project is organized by feature/domain:
 
@@ -570,6 +586,13 @@ com.networkmonitor
 │   ├── repository/TowerRepository.java
 │   └── service/TowerFleetInitializer.java
 │
+├── trend
+│   ├── client/TrendAnalysisClient.java
+│   ├── dto/
+│   ├── entity/TrendAnalysisSnapshot.java
+│   ├── repository/TrendAnalysisSnapshotRepository.java
+│   └── service/TrendAnalysisService.java
+│
 └── common
     ├── config/
     └── exception/
@@ -581,7 +604,7 @@ The exact set of DTO, mapper, and configuration files can evolve as the team dev
 
 Use the checked-out source tree as the definitive structure.
 
-## 15. Troubleshooting
+## 16. Troubleshooting
 
 | Symptom | Checks |
 |---|---|
@@ -594,7 +617,7 @@ Use the checked-out source tree as the definitive structure.
 | Duplicate or unexpected incidents | Inspect active incident lookup and alert deduplication logic for the tower; verify alert-to-incident assignment. |
 | Frontend cannot call backend | Confirm backend port 8080, endpoint paths, response DTOs, and the configured CORS origin. The current report controller allows `http://localhost:5173`; verify other controllers' CORS configuration as needed. |
 
-## 16. Team Member Setup Checklist
+## 17. Team Member Setup Checklist
 
 - [ ] Obtain the backend repository URL and clone the project.
 - [ ] Obtain the ML service repository/source and the correct `.pkl` model artifact.
@@ -610,7 +633,7 @@ Use the checked-out source tree as the definitive structure.
 - [ ] Generate a report through the report API and verify that report history is returned newest first.
 - [ ] Configure the React frontend to use `http://localhost:8080` and verify REST polling.
 
-## 17. Important Development Notes
+## 18. Important Development Notes
 
 - Use DTOs for API responses. Do not serialize JPA entities directly or expose lazy relationship graphs.
 - Keep API keys and database passwords out of Git.
