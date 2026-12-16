@@ -20,7 +20,7 @@ NetPulse AI monitors a fleet of network towers using simulated telemetry, predic
 
 - View network health, metrics, and outage risk from a central dashboard.
 - Search and filter towers, alerts, and incidents.
-- Review a tower's metric and prediction history, plus 15-minute and 1-hour trend analysis.
+- Review a tower's metric and prediction history, plus 15-minute and 1-hour trend analysis, short-horizon estimates, and anomaly status on its existing details page.
 - Compare current tower trends with similar historical incidents; these incidents are proxy evidence, not confirmed outages.
 - Automatically create alerts and incidents when monitoring rules trigger.
 - Acknowledge and resolve alerts; progress incidents through their lifecycle.
@@ -248,6 +248,7 @@ The backend persists the operational records and their relationships:
 | `release version 21 not supported` | Confirm JDK 21 is active with `java -version` and `mvn -version`. |
 | Backend cannot connect to PostgreSQL / Hibernate cannot determine dialect | Confirm PostgreSQL is running, `network_monitoring_db` exists, and `DB_PASSWORD` matches the database user's password. |
 | Backend cannot connect to ML service | Start FastAPI first and check <http://127.0.0.1:8000/health>. |
+| Trend analysis is unavailable | Start the trend service, check <http://127.0.0.1:8001/health>, and confirm `TREND_ANALYSIS_SERVICE_URL` if you changed its address. |
 | Model load error or scikit-learn version warning | Use Python 3.11+ and install `scikit-learn==1.9.1` in the ML virtual environment. |
 | Gemini report generation fails | Set a valid `GEMINI_API_KEY` in the backend process and verify the configured model is available. |
 | Browser cannot reach the backend | Confirm Spring Boot is listening on port 8080 and the frontend API base URL matches it. |
@@ -264,6 +265,9 @@ The backend persists the operational records and their relationships:
 │   └── src/main/java/       # Spring controllers, services, entities, repositories
 ├── network-monitoring-frontend/
 │   └── src/                 # React pages, components, and API client
+├── trend-analysis-service/
+│   ├── app/                 # FastAPI routes, schemas, and trend/anomaly analysis
+│   └── tests/               # Trend engine tests
 └── README.md
 ```
 

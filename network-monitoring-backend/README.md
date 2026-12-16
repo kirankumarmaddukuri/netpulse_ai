@@ -35,7 +35,7 @@ The monitoring scheduler generates synthetic metrics every 50 seconds. A separat
 
 ```text
                  MonitoringScheduler
-                   (Every 5 Seconds)
+                   (Every 50 Seconds)
                           |
                           v
                   NetworkSimulator
@@ -114,34 +114,20 @@ Install the following before starting:
 - JDK 21
 - Maven, or use the repository Maven Wrapper if present
 - PostgreSQL 17
-- Python 3.10+ (use the version supported by the ML service's pinned dependencies)
+- Python 3.12 recommended for both Python services
 - Git
 - IntelliJ IDEA or another Java IDE
 
-You will also need:
+The backend, ML service, trend-analysis service, and trained model artifact are included in this repository. You will also need:
 
-- Backend repository
-- ML service source code
-- Trained model file
 - PostgreSQL credentials
 - Google Gemini API key
 
-Obtain repository URLs and shared files from the project team. They are intentionally not guessed in this guide.
+Gemini is only required when generating incident reports.
 
 ## 5. Get the Source Code
 
-Clone the backend repository using the URL supplied by your team:
-
-```bash
-git clone <BACKEND_REPOSITORY_URL>
-cd <BACKEND_REPOSITORY_FOLDER>
-```
-
-If the ML service is maintained in a separate repository, clone it separately:
-
-```bash
-git clone <ML_SERVICE_REPOSITORY_URL>
-```
+The backend, frontend, ML service, and trend-analysis service are directories in this repository. From the repository root, use `network-monitoring-backend/` for the Spring Boot application, `ml-service/` for Random Forest inference, and `trend-analysis-service/` for trend processing.
 
 Do not commit passwords, API keys, virtual environments, model artifacts excluded by team policy, or local IDE configuration.
 
@@ -181,9 +167,10 @@ spring.datasource.password=${DB_PASSWORD}
 spring.jpa.hibernate.ddl-auto=update
 spring.jpa.show-sql=true
 spring.jpa.properties.hibernate.format_sql=true
-spring.jpa.open-in-view=false
 
 server.port=8080
+trend-analysis.service.base-url=${TREND_ANALYSIS_SERVICE_URL:http://localhost:8001}
+spring.task.scheduling.pool.size=2
 
 gemini.api.key=${GEMINI_API_KEY}
 gemini.api.base-url=https://generativelanguage.googleapis.com
@@ -234,75 +221,18 @@ GEMINI_API_KEY=YOUR_GEMINI_API_KEY
 
 ## 8. Configure and Start the Python FastAPI ML Service
 
-The Python service receives model features and returns an outage prediction. It does not own application records or alert/incident workflows.
-
-### Step 1: Open the ML Service
-
-Open the ML service repository or folder supplied by your team.
-
-### Step 2: Confirm the Configuration
-
-Verify the following from the actual ML service source code:
-
-- FastAPI module name
-- Application variable
-- Listening port
-- Model-file path
-- Feature names
-- Feature order
-
-These values are project-specific and should not be guessed.
-
-### Step 3: Create a Virtual Environment
-
-On Windows PowerShell:
+The ML service uses the trained model at `ml-service/app/models/outage_model.pkl`. From the repository root, create a Python 3.12 environment, install dependencies, and start FastAPI:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+cd .\ml-service
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt scikit-learn==1.9.1
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-On macOS/Linux:
+The model was serialized with scikit-learn 1.9.1. Check <http://127.0.0.1:8000/health> for service health and <http://127.0.0.1:8000/docs> for the API. The prediction endpoint is `POST /api/v1/predictions/`.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-### Step 4: Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### Step 5: Verify the Model File
-
-Ensure the trained Random Forest `.pkl` model exists at the path expected by the ML service.
-
-Obtain the model from the team. Do not rename or relocate it unless the inference code is updated accordingly.
-
-### Step 6: Start FastAPI
-
-Substitute the confirmed module name and port:
-
-```bash
-uvicorn <MODULE_NAME>:app --host 127.0.0.1 --port <ML_SERVICE_PORT>
-```
-
-### Expected Prediction Response
-
-The expected response contract includes:
-
-- `outage_prediction`
-- `outage_probability`
-- `risk_level`
-- `model_version`
-
-Confirm the exact request schema and feature order against the ML service implementation.
-
-**Important:** Training and inference must use the same feature order, units, preprocessing, and encoding.
-
-If the backend's `MLServiceClient` has a configured base URL, ensure that it points to the actual local FastAPI host and port. The exact property name and value should be taken from the current backend source because they may vary by branch.
+The inference features are latency, jitter, packet loss, throughput, CPU usage, memory usage, temperature, and alarm count. The backend sends these to the ML service; it owns prediction persistence and alert/incident workflows.
 
 ## 9. Configure and Start the Trend Analysis Service
 
